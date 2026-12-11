@@ -17,6 +17,15 @@ Scan a folder recursively and create `manifest.json` inside it:
 python vault.py scan ./my-folder
 ```
 
+Use `--manifest` (or `-m`) with both `scan` and `verify` to select another
+manifest. Relative manifest paths are resolved inside the target folder;
+absolute paths are used as supplied. The default is `manifest.json`.
+
+```sh
+python vault.py scan ./my-folder --manifest checksums.json
+python vault.py verify ./my-folder -m checksums.json
+```
+
 Compare the folder with its manifest. Each result is printed as `[OK]`,
 `[MODIFIED]`, `[DELETED]`, or `[NEW]` followed by a relative path:
 
@@ -41,6 +50,13 @@ python vault.py unlock ./secrets.txt.vault
 
 Do not commit passwords, secrets, or key material to source control. The tool
 does not write passwords or derived keys to disk.
+
+## Exit Codes
+
+- `0`: command succeeded; for `verify`, no discrepancies were found.
+- `1`: `verify` found modified, deleted, or new files, or `unlock` failed
+  authentication because the password was wrong or the vault was corrupted.
+- `2`: a target file or folder, or the requested manifest path, is missing.
 
 ## Running Tests
 

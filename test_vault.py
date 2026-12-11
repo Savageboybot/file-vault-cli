@@ -35,6 +35,24 @@ class VaultCliTests(unittest.TestCase):
             )
             self.assertNotIn("manifest.json", manifest)
 
+    def test_scan_and_verify_accept_custom_manifest_path(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            folder = Path(temporary_directory)
+            (folder / "data.txt").write_text("contents", encoding="utf-8")
+            custom_manifest = "metadata.json"
+
+            self.assertEqual(
+                vault.main(["scan", str(folder), "--manifest", custom_manifest]), 0
+            )
+            self.assertTrue((folder / custom_manifest).is_file())
+            self.assertFalse((folder / "manifest.json").exists())
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                result = vault.main(["verify", str(folder), "-m", custom_manifest])
+            self.assertEqual(result, 0)
+            self.assertEqual(output.getvalue(), "[OK] data.txt\n")
+
     def test_verify_reports_ok_modified_new_and_deleted_files(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             folder = Path(temporary_directory)
@@ -79,6 +97,65 @@ class VaultCliTests(unittest.TestCase):
                 ],
             )
 
+    def test_cli_exit_codes_for_success_discrepancies_and_missing_paths(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            folder = Path(temporary_directory) / "files"
+            folder.mkdir()
+            path = folder / "tracked.txt"
+            path.write_text("before", encoding="utf-8")
+
+            self.assertEqual(vault.main(["scan", str(folder)]), 0)
+            self.assertEqual(vault.main(["verify", str(folder)]), 0)
+
+            path.write_text("after", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(vault.main(["verify", str(folder)]), 1)
+                path.unlink()
+                self.assertEqual(vault.main(["verify", str(folder)]), 1)
+                (folder / "new.txt").write_text("new", encoding="utf-8")
+                self.assertEqual(vault.main(["verify", str(folder)]), 1)
+
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                self.assertEqual(vault.main(["scan", str(folder / "missing")]), 2)
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(
+                    vault.main(
+                        ["verify", str(folder), "--manifest", "absent.json"]
+                    ),
+                    2,
+                )
+                self.assertEqual(
+                    vault.main(["verify", str(folder / "missing")]), 2
+                )
+                self.assertEqual(
+                    vault.main(
+                        ["scan", str(folder), "--manifest", "missing/manifest.json"]
+                    ),
+                    2,
+                )
+                self.assertEqual(
+                    vault.main(["lock", str(folder / "absent.txt")]), 2
+                )
+                self.assertEqual(
+                    vault.main(["unlock", str(folder / "absent.vault")]), 2
+                )
+
+    def test_manifest_replace_failure_preserves_existing_manifest_and_cleans_temp(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            folder = Path(temporary_directory)
+            (folder / "data.txt").write_text("contents", encoding="utf-8")
+            manifest_path = folder / "manifest.json"
+            manifest_path.write_text("existing manifest", encoding="utf-8")
+
+            with mock.patch("vault.os.replace", side_effect=OSError("replace failed")):
+                with self.assertRaisesRegex(OSError, "replace failed"):
+                    vault.scan_folder(folder)
+
+            self.assertEqual(manifest_path.read_text(encoding="utf-8"), "existing manifest")
+            self.assertEqual(list(folder.glob(".manifest.json.*.tmp")), [])
+
     @staticmethod
     def _verify_output(folder):
         output = io.StringIO()
@@ -112,6 +189,7 @@ class VaultCliTests(unittest.TestCase):
             with mock.patch("vault.getpass.getpass", return_value="right"):
                 vault.main(["lock", str(path)])
             path.unlink()
+            path.write_bytes(b"existing plaintext must survive")
 
             stderr = io.StringIO()
             with mock.patch("vault.getpass.getpass", return_value="wrong"):
@@ -120,7 +198,23 @@ class VaultCliTests(unittest.TestCase):
 
             self.assertEqual(result, 1)
             self.assertIn("incorrect password or corrupted vault file", stderr.getvalue())
-            self.assertFalse(path.exists())
+            self.assertEqual(path.read_bytes(), b"existing plaintext must survive")
+            self.assertEqual(list(path.parent.glob(".data.txt.*.tmp")), [])
+
+    def test_plaintext_replace_failure_preserves_existing_file_and_cleans_temp(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "data.txt"
+            path.write_text("secret", encoding="utf-8")
+            with mock.patch("vault.getpass.getpass", return_value="password"):
+                vault.main(["lock", str(path)])
+            path.write_text("existing plaintext", encoding="utf-8")
+
+            with mock.patch("vault.os.replace", side_effect=OSError("replace failed")):
+                with self.assertRaisesRegex(OSError, "replace failed"):
+                    vault.unlock_file(Path(str(path) + ".vault"), "password")
+
+            self.assertEqual(path.read_text(encoding="utf-8"), "existing plaintext")
+            self.assertEqual(list(path.parent.glob(".data.txt.*.tmp")), [])
 
     def test_unlock_corrupted_ciphertext_returns_nonzero(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
